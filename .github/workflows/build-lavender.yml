@@ -12,16 +12,24 @@ jobs:
           sudo apt-get install -y clang lld llvm bc bison flex libssl-dev libelf-dev zip python3 \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
-      - name: Ambil source (SouthWest-NG 0.23.0)
+      - name: Ambil source (SouthWest-NG 0.25.1)
         run: |
-          git clone --depth=1 -b 0.23.0 https://github.com/pix106/android_kernel_xiaomi_sdm660_southwest-ng kernel
+          git clone --depth=1 -b 0.25.1 https://github.com/pix106/android_kernel_xiaomi_sdm660_southwest-ng kernel
+
+      - name: Tambah BakaSU
+        working-directory: kernel
+        run: |
+          curl -fsSL https://github.com/LavenderLabz/kernel_xiaomi_sdm660/commit/ca0608c27cb0c16686800aa23b388fafdc8ac358.patch | git apply --exclude=build.sh --exclude='.github/*'
+          K=fa2d5e6d9b12ad1afea5e3c36463aca3ef6b42cd
+          curl -fsSL https://raw.githubusercontent.com/Baka-SU/BakaSU/$K/kernel/setup.sh | sh -s -- $K
 
       - name: Compile
         working-directory: kernel
         run: |
           export ARCH=arm64
           M="O=out LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
-          make $M vendor/xiaomi/sdm660_defconfig vendor/xiaomi/lavender.config
+          make $M vendor/xiaomi/sdm660_defconfig vendor/xiaomi/lavender.config vendor/xiaomi/lavender_bakasu.config
+          grep -q "^CONFIG_KSU=y" out/.config
           make $M -j$(nproc) Image.gz-dtb
 
       - name: Bungkus AnyKernel3
@@ -32,7 +40,7 @@ jobs:
           rm -rf .git .github README.md
           cat > anykernel.sh <<'AK'
           properties() { '
-          kernel.string=SouthWest-NG 0.23.0 lavender
+          kernel.string=SouthWest-NG 0.25.1 lavender
           do.devicecheck=1
           do.cleanup=1
           device.name1=lavender
