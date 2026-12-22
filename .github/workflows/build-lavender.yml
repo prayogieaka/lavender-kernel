@@ -16,12 +16,16 @@ jobs:
         run: |
           git clone --depth=1 -b 0.25.1 https://github.com/pix106/android_kernel_xiaomi_sdm660_southwest-ng kernel
 
-      - name: Tambah BakaSU
+      - name: Tambah OriginSU v4.3.0
         working-directory: kernel
         run: |
           curl -fsSL https://github.com/LavenderLabz/kernel_xiaomi_sdm660/commit/ca0608c27cb0c16686800aa23b388fafdc8ac358.patch | git apply --exclude=build.sh --exclude='.github/*'
-          K=fa2d5e6d9b12ad1afea5e3c36463aca3ef6b42cd
-          curl -fsSL https://raw.githubusercontent.com/Baka-SU/BakaSU/$K/kernel/setup.sh | sh -s -- $K
+          curl -fsSL https://raw.githubusercontent.com/KazeSU/KazeSU/v4.3.0/kernel/setup.sh | bash -s -- v4.3.0
+          git -C drivers/kernelsu/ describe --tags | grep 'v4\.3\.0$'
+          F=drivers/kernelsu/runtime/ksud_integration.c
+          sed -i '/#include "manager\/throne_tracker.h"/a #include "preinit/preinit.h"' $F
+          grep -q '#include "preinit/preinit.h"' $F
+          cat arch/arm64/configs/vendor/xiaomi/lavender_bakasu.config
 
       - name: Nama kernel Archangel
         working-directory: kernel
@@ -69,16 +73,16 @@ jobs:
           ui_print '|         -- K E R N E L --          |';
           ui_print '+------------------------------------+';
           ui_print '|      Redmi Note 7 | lavender       |';
-          ui_print '|         4.19 | BakaSU Root         |';
+          ui_print '|        4.19 | OriginSU Root        |';
           ui_print '+------------------------------------+';
           ui_print ' ';
           split_boot;
           flash_boot;
           AK
           cp ../kernel/out/arch/arm64/boot/Image.gz-dtb .
-          zip -r9 ../Archangel-lavender.zip .
+          zip -r9 ../Archangel-OriginSU-lavender.zip .
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Archangel-lavender
-          path: Archangel-lavender.zip
+          name: Archangel-OriginSU-lavender
+          path: Archangel-OriginSU-lavender.zip
