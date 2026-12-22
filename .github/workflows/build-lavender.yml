@@ -55,6 +55,23 @@ jobs:
           IS_SLOT_DEVICE=0;
           RAMDISK_COMPRESSION=auto;
           . tools/ak3-core.sh;
+          ui_print '+------------------------------------+';
+          ui_print '|                                    |';
+          ui_print '|<==========              ==========>|';
+          ui_print '| <=========  ###    ###  =========> |';
+          ui_print '|  <======== #   #  #   # ========>  |';
+          ui_print '|   <======= #####  ##### =======>   |';
+          ui_print '|    <====== #   #  #   # ======>    |';
+          ui_print '|     <===== #   #  #   # =====>     |';
+          ui_print '|       <===              ===>       |';
+          ui_print '|                                    |';
+          ui_print '|     A  R  C  H  A  N  G  E  L      |';
+          ui_print '|         -- K E R N E L --          |';
+          ui_print '+------------------------------------+';
+          ui_print '|      Redmi Note 7 | lavender       |';
+          ui_print '|         4.19 | BakaSU Root         |';
+          ui_print '+------------------------------------+';
+          ui_print ' ';
           split_boot;
           flash_boot;
           AK
