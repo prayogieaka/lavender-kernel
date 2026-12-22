@@ -1,0 +1,71 @@
+name: Build kernel lavender clang23
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Pasang tool
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm bc bison flex libssl-dev libelf-dev zip python3 \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Ambil AOSP Clang 23
+        run: |
+          git clone --depth=1 --filter=blob:none --no-checkout --single-branch -b main-kernel https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 clang-src
+          cd clang-src
+          git sparse-checkout set --cone clang-r614150
+          git checkout main-kernel
+          test -x clang-r614150/bin/clang
+          echo "$PWD/clang-r614150/bin" >> $GITHUB_PATH
+          clang-r614150/bin/clang --version | head -n 1
+
+      - name: Ambil source (SouthWest-NG 0.25.1)
+        run: |
+          git clone --depth=1 -b 0.25.1 https://github.com/pix106/android_kernel_xiaomi_sdm660_southwest-ng kernel
+
+      - name: Tambah BakaSU
+        working-directory: kernel
+        run: |
+          curl -fsSL https://github.com/LavenderLabz/kernel_xiaomi_sdm660/commit/ca0608c27cb0c16686800aa23b388fafdc8ac358.patch | git apply --exclude=build.sh --exclude='.github/*'
+          K=fa2d5e6d9b12ad1afea5e3c36463aca3ef6b42cd
+          curl -fsSL https://raw.githubusercontent.com/Baka-SU/BakaSU/$K/kernel/setup.sh | sh -s -- $K
+
+      - name: Compile
+        working-directory: kernel
+        run: |
+          export ARCH=arm64
+          M="O=out LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
+          make $M vendor/xiaomi/sdm660_defconfig vendor/xiaomi/lavender.config vendor/xiaomi/lavender_bakasu.config
+          grep -q "^CONFIG_KSU=y" out/.config
+          make $M -j$(nproc) Image.gz-dtb
+
+      - name: Bungkus AnyKernel3
+        run: |
+          git clone https://github.com/osm0sis/AnyKernel3 ak
+          cd ak
+          git checkout 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
+          rm -rf .git .github README.md
+          cat > anykernel.sh <<'AK'
+          properties() { '
+          kernel.string=SouthWest-NG 0.25.1 lavender
+          do.devicecheck=1
+          do.cleanup=1
+          device.name1=lavender
+          '; }
+          BLOCK=/dev/block/bootdevice/by-name/boot;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
+          . tools/ak3-core.sh;
+          split_boot;
+          flash_boot;
+          AK
+          cp ../kernel/out/arch/arm64/boot/Image.gz-dtb .
+          zip -r9 ../lavender-kernel-clang23.zip .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lavender-kernel-clang23
+          path: lavender-kernel-clang23.zip
