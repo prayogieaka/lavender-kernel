@@ -23,12 +23,18 @@ jobs:
           K=fa2d5e6d9b12ad1afea5e3c36463aca3ef6b42cd
           curl -fsSL https://raw.githubusercontent.com/Baka-SU/BakaSU/$K/kernel/setup.sh | sh -s -- $K
 
+      - name: Nama kernel Archangel
+        working-directory: kernel
+        run: |
+          echo 'CONFIG_LOCALVERSION="-Archangel"' > arch/arm64/configs/vendor/xiaomi/archangel.config
+          rm -f localversion-cip localversion-st
+
       - name: Compile
         working-directory: kernel
         run: |
-          export ARCH=arm64
+          export ARCH=arm64 KBUILD_BUILD_USER=archangel KBUILD_BUILD_HOST=lavender
           M="O=out LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
-          make $M vendor/xiaomi/sdm660_defconfig vendor/xiaomi/lavender.config vendor/xiaomi/lavender_bakasu.config
+          make $M vendor/xiaomi/sdm660_defconfig vendor/xiaomi/lavender.config vendor/xiaomi/lavender_bakasu.config vendor/xiaomi/archangel.config
           grep -q "^CONFIG_KSU=y" out/.config
           make $M -j$(nproc) Image.gz-dtb
 
@@ -40,7 +46,7 @@ jobs:
           rm -rf .git .github README.md
           cat > anykernel.sh <<'AK'
           properties() { '
-          kernel.string=SouthWest-NG 0.25.1 lavender
+          kernel.string=Archangel lavender
           do.devicecheck=1
           do.cleanup=1
           device.name1=lavender
@@ -53,9 +59,9 @@ jobs:
           flash_boot;
           AK
           cp ../kernel/out/arch/arm64/boot/Image.gz-dtb .
-          zip -r9 ../lavender-kernel.zip .
+          zip -r9 ../Archangel-lavender.zip .
 
       - uses: actions/upload-artifact@v4
         with:
-          name: lavender-kernel
-          path: lavender-kernel.zip
+          name: Archangel-lavender
+          path: Archangel-lavender.zip
