@@ -1,0 +1,101 @@
+name: Build kernel lavender a13 bakasu performance v1
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Ambil repo ini (config performance)
+        uses: actions/checkout@v4
+
+      - name: Pasang tool
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm bc bison flex libssl-dev libelf-dev zip python3 \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Ambil source (SouthWest-NG 0.25.1)
+        run: |
+          git clone --depth=1 -b 0.25.1 https://github.com/pix106/android_kernel_xiaomi_sdm660_southwest-ng kernel
+
+      - name: Tambah BakaSU
+        working-directory: kernel
+        run: |
+          curl -fsSL https://github.com/LavenderLabz/kernel_xiaomi_sdm660/commit/ca0608c27cb0c16686800aa23b388fafdc8ac358.patch | git apply --exclude=build.sh --exclude='.github/*'
+          K=fa2d5e6d9b12ad1afea5e3c36463aca3ef6b42cd
+          curl -fsSL https://raw.githubusercontent.com/Baka-SU/BakaSU/$K/kernel/setup.sh | sh -s -- $K
+
+      - name: Nama kernel Archangel + config performance v1
+        working-directory: kernel
+        run: |
+          echo 'CONFIG_LOCALVERSION="-Archangel-A13-Perf1"' > arch/arm64/configs/vendor/xiaomi/archangel.config
+          cp ../configs/archangel-performance.config arch/arm64/configs/vendor/xiaomi/archangel_performance.config
+          rm -f localversion-cip localversion-st
+
+      - name: Compile
+        working-directory: kernel
+        run: |
+          export ARCH=arm64 KBUILD_BUILD_USER=archangel KBUILD_BUILD_HOST=lavender
+          M="O=out LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
+          make $M vendor/xiaomi/sdm660_defconfig vendor/xiaomi/lavender.config vendor/xiaomi/lavender_bakasu.config vendor/xiaomi/archangel.config vendor/xiaomi/archangel_performance.config
+          grep -q "^CONFIG_KSU=y" out/.config
+          grep -q "^CONFIG_ZRAM_DEDUP=y" out/.config
+          grep -q "^CONFIG_CRYPTO_LZ4=y" out/.config
+          grep -q "^CONFIG_TCP_CONG_BBR=y" out/.config
+          grep -q "^CONFIG_TCP_CONG_CUBIC=y" out/.config
+          grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr"' out/.config
+          grep -q "^CONFIG_NET_SCH_FQ=y" out/.config
+          grep -q '^CONFIG_DEFAULT_NET_SCH="fq"' out/.config
+          grep -q "^CONFIG_HZ=100" out/.config
+          grep -E '^(CONFIG_KSU|CONFIG_ZRAM_DEDUP|CONFIG_CRYPTO_LZ4|CONFIG_TCP_CONG_BBR|CONFIG_TCP_CONG_CUBIC|CONFIG_DEFAULT_TCP_CONG|CONFIG_NET_SCH_FQ|CONFIG_DEFAULT_NET_SCH|CONFIG_HZ)=' out/.config
+          cp out/.config ../Archangel-lavender-a13-performance-v1.config
+          make $M -j$(nproc) Image.gz-dtb
+
+      - name: Bungkus AnyKernel3
+        run: |
+          git clone https://github.com/osm0sis/AnyKernel3 ak
+          cd ak
+          git checkout 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
+          rm -rf .git .github README.md
+          cat > anykernel.sh <<'AK'
+          properties() { '
+          kernel.string=Archangel lavender A13 Performance v1
+          do.devicecheck=1
+          do.cleanup=1
+          device.name1=lavender
+          '; }
+          BLOCK=/dev/block/bootdevice/by-name/boot;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
+          . tools/ak3-core.sh;
+          ui_print '+------------------------------------+';
+          ui_print '|                                    |';
+          ui_print '|<==========              ==========>|';
+          ui_print '| <=========  ###    ###  =========> |';
+          ui_print '|  <======== #   #  #   # ========>  |';
+          ui_print '|   <======= #####  ##### =======>   |';
+          ui_print '|    <====== #   #  #   # ======>    |';
+          ui_print '|     <===== #   #  #   # =====>     |';
+          ui_print '|       <===              ===>       |';
+          ui_print '|                                    |';
+          ui_print '|     A  R  C  H  A  N  G  E  L      |';
+          ui_print '|         -- K E R N E L --          |';
+          ui_print '+------------------------------------+';
+          ui_print '|      Redmi Note 7 | lavender       |';
+          ui_print '|   4.19 | BakaSU | Performance v1    |';
+          ui_print '|      ZRAM dedup + TCP BBR/FQ       |';
+          ui_print '+------------------------------------+';
+          ui_print ' ';
+          split_boot;
+          flash_boot;
+          AK
+          cp ../kernel/out/arch/arm64/boot/Image.gz-dtb .
+          zip -r9 ../Archangel-lavender-a13-bakasu-performance-v1.zip .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Archangel-lavender-a13-bakasu-performance-v1
+          path: |
+            Archangel-lavender-a13-bakasu-performance-v1.zip
+            Archangel-lavender-a13-performance-v1.config
