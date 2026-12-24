@@ -74,7 +74,7 @@ jobs:
           # msm_eeprom.c dengan Polly (run 51553485811 attempt 2).
           # Kecualikan satu file itu saja dari Polly + LTO; file lain tetap
           # full LTO + Polly seperti rencana eksperimen.
-          echo 'CFLAGS_msm_eeprom.o += -mllvm -polly=false -fno-lto' >> drivers/media/platform/msm/camera_v2/sensor/eeprom/Makefile
+          echo 'CFLAGS_msm_eeprom.o += -mllvm -polly=false' >> drivers/media/platform/msm/camera_v2/sensor/eeprom/Makefile
           grep CFLAGS_msm_eeprom drivers/media/platform/msm/camera_v2/sensor/eeprom/Makefile
           M="O=out LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
           make $M vendor/xiaomi/sdm660_defconfig vendor/xiaomi/lavender.config vendor/xiaomi/lavender_bakasu.config vendor/xiaomi/archangel.config vendor/xiaomi/archangel_performance.config vendor/xiaomi/archangel_iocost.config vendor/xiaomi/archangel_clang24exp.config
