@@ -1,0 +1,129 @@
+name: Build kernel lavender a13 bakasu perf2 iocost clang24 full-lto polly EXPERIMENT
+on: workflow_dispatch
+
+# EXPERIMENTAL, separate from the daily Archangel Perf2-iocost build.
+# Same source, same iocost patches, same BakaSU, same performance+iocost
+# configs as build-a13-bakasu-performance-v2-iocost.yml.
+# Differences ONLY:
+#   - Neutron Clang 24.0.0 (pinned 06092026) instead of Ubuntu Clang 18
+#   - Full LTO (CONFIG_THINLTO off) instead of ThinLTO
+#   - Polly loop optimization flags via KCFLAGS
+# Distinct localversion and artifact name; does not touch the daily build.
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Ambil repo ini (config + patch iocost)
+        uses: actions/checkout@v4
+
+      - name: Pasang tool
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev zip python3 zstd \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Ambil Neutron Clang 24 (pinned)
+        run: |
+          curl -fsSL -o neutron-clang.tar.zst \
+            https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/06092026/neutron-clang-06092026.tar.zst
+          echo "531083928c8e37f6b31e324dbfd0b5a8323f989b1c57ff2c1368b889b5b1bd30  neutron-clang.tar.zst" | sha256sum -c -
+          mkdir -p "$HOME/neutron-clang"
+          tar --use-compress-program=unzstd -xf neutron-clang.tar.zst -C "$HOME/neutron-clang"
+          echo "$HOME/neutron-clang/bin" >> "$GITHUB_PATH"
+          "$HOME/neutron-clang/bin/clang" --version | head -n 1
+          "$HOME/neutron-clang/bin/clang" --version | grep -q "Neutron clang version 24"
+          "$HOME/neutron-clang/bin/ld.lld" --version | head -n 1
+
+      - name: Ambil source (SouthWest-NG 0.25.1)
+        run: |
+          git clone --depth=1 -b 0.25.1 https://github.com/pix106/android_kernel_xiaomi_sdm660_southwest-ng kernel
+
+      - name: Terapkan patch blk-iocost
+        run: |
+          for p in patches/*.patch; do
+            echo "== $p"
+            git -C kernel apply --check "../$p"
+            git -C kernel apply "../$p"
+          done
+          ls -l kernel/block/blk-iocost.c
+
+      - name: Tambah BakaSU
+        working-directory: kernel
+        run: |
+          curl -fsSL https://github.com/LavenderLabz/kernel_xiaomi_sdm660/commit/ca0608c27cb0c16686800aa23b388fafdc8ac358.patch | git apply --exclude=build.sh --exclude='.github/*'
+          K=fa2d5e6d9b12ad1afea5e3c36463aca3ef6b42cd
+          curl -fsSL https://raw.githubusercontent.com/Baka-SU/BakaSU/$K/kernel/setup.sh | sh -s -- $K
+
+      - name: Nama kernel eksperimen + config performance v2 iocost + full LTO
+        working-directory: kernel
+        run: |
+          echo 'CONFIG_LOCALVERSION="-Archangel-A13-Perf2-iocost-C24EXP"' > arch/arm64/configs/vendor/xiaomi/archangel.config
+          cp ../configs/archangel-performance.config arch/arm64/configs/vendor/xiaomi/archangel_performance.config
+          cp ../configs/archangel-iocost.config arch/arm64/configs/vendor/xiaomi/archangel_iocost.config
+          printf 'CONFIG_LTO_CLANG=y\n# CONFIG_THINLTO is not set\n' > arch/arm64/configs/vendor/xiaomi/archangel_clang24exp.config
+          rm -f localversion-cip localversion-st
+
+      - name: Compile (Neutron Clang 24, full LTO, Polly)
+        working-directory: kernel
+        run: |
+          export ARCH=arm64 KBUILD_BUILD_USER=archangel KBUILD_BUILD_HOST=lavender
+          clang --version | head -n 1
+          M="O=out LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
+          make $M vendor/xiaomi/sdm660_defconfig vendor/xiaomi/lavender.config vendor/xiaomi/lavender_bakasu.config vendor/xiaomi/archangel.config vendor/xiaomi/archangel_performance.config vendor/xiaomi/archangel_iocost.config vendor/xiaomi/archangel_clang24exp.config
+          grep -q "^CONFIG_KSU=y" out/.config
+          grep -q "^CONFIG_ZRAM_DEDUP=y" out/.config
+          grep -q "^CONFIG_CRYPTO_LZ4=y" out/.config
+          grep -q "^CONFIG_TCP_CONG_BBR=y" out/.config
+          grep -q "^CONFIG_TCP_CONG_CUBIC=y" out/.config
+          grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr"' out/.config
+          grep -q "^CONFIG_NET_SCH_FQ=y" out/.config
+          grep -q '^CONFIG_DEFAULT_NET_SCH="fq"' out/.config
+          grep -q "^CONFIG_HZ=100" out/.config
+          grep -q "^CONFIG_BLK_CGROUP_IOCOST=y" out/.config
+          grep -q "^CONFIG_BLK_RQ_ALLOC_TIME=y" out/.config
+          grep -q "^CONFIG_BLK_CGROUP=y" out/.config
+          grep -q "^CONFIG_LTO_CLANG=y" out/.config
+          grep -q "^# CONFIG_THINLTO is not set" out/.config
+          grep -E '^(CONFIG_KSU|CONFIG_ZRAM_DEDUP|CONFIG_TCP_CONG_BBR|CONFIG_DEFAULT_TCP_CONG|CONFIG_HZ|CONFIG_BLK_CGROUP_IOCOST|CONFIG_LTO_CLANG|CONFIG_THINLTO)=' out/.config
+          grep -E '^# CONFIG_THINLTO is not set' out/.config
+          cp out/.config ../Archangel-lavender-a13-perf2-iocost-clang24-exp.config
+          make $M KCFLAGS="-mllvm -polly -mllvm -polly-vectorizer=stripmine" -j$(nproc) Image.gz-dtb
+          strings out/arch/arm64/boot/Image | grep -m1 "Linux version" || true
+
+      - name: Bungkus AnyKernel3
+        run: |
+          git clone https://github.com/osm0sis/AnyKernel3 ak
+          cd ak
+          git checkout 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
+          rm -rf .git .github README.md
+          cat > anykernel.sh <<'AK'
+          properties() { '
+          kernel.string=Archangel lavender A13 Perf2 iocost Clang24 FullLTO Polly EXPERIMENT
+          do.devicecheck=1
+          do.cleanup=1
+          device.name1=lavender
+          '; }
+          BLOCK=/dev/block/bootdevice/by-name/boot;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
+          . tools/ak3-core.sh;
+          ui_print '+------------------------------------+';
+          ui_print '|  ARCHANGEL C24EXP - EXPERIMENTAL   |';
+          ui_print '|  Neutron Clang 24 + Full LTO       |';
+          ui_print '|  + Polly - NOT daily kernel        |';
+          ui_print '|  Redmi Note 7 lavender 4.19 A13    |';
+          ui_print '+------------------------------------+';
+          split_boot;
+          flash_boot;
+          AK
+          cp ../kernel/out/arch/arm64/boot/Image.gz-dtb .
+          zip -r9 ../Archangel-lavender-a13-perf2-iocost-clang24-lto-polly-EXPERIMENT.zip .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Archangel-lavender-a13-perf2-iocost-clang24-lto-polly-EXPERIMENT
+          path: |
+            Archangel-lavender-a13-perf2-iocost-clang24-lto-polly-EXPERIMENT.zip
+            Archangel-lavender-a13-perf2-iocost-clang24-exp.config
