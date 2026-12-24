@@ -1,0 +1,610 @@
+From ff668d78ec31738c176aa15ce4575ce1f3198274 Mon Sep 17 00:00:00 2001
+From: Archangel <archangel@lavender.local>
+Date: Thu, 24 Dec 2026 01:47:25 +0000
+Subject: [PATCH 1/2] block: prep API for blk-iocost backport
+
+Backport the API preparation needed by blk-iocost from the Alibaba
+cloud-kernel 4.19 (ck-4.19.91) iocost series, itself based on the
+upstream 5.4 iocost patchset (7caa47151ab2):
+
+- rq_qos: add merge and queue_depth_changed ops, rename
+  RQ_QOS_CGROUP to RQ_QOS_LATENCY and add RQ_QOS_COST
+- blkcg: pass request_queue and blkcg to pd_alloc_fn, add
+  blkcg_conf_get_disk() for per-queue config parsing
+- request alloc_time_ns recording gated by QUEUE_FLAG_RQ_ALLOC_TIME
+  (CONFIG_BLK_RQ_ALLOC_TIME), including depth/tag wait time
+- bio bi_iocost_cost field under CONFIG_BLK_CGROUP_IOCOST
+- call rq_qos_merge() from bio merge paths and
+  rq_qos_queue_depth_changed() from blk_set_queue_depth(),
+  converting wbt to the queue_depth_changed op
+
+No behaviour change while iocost is absent/disabled: merge and
+queue-depth hooks only dispatch to registered rq_qos ops, and
+alloc_time is only recorded when the queue flag is set.
+---
+ block/Kconfig              |   3 ++
+ block/bfq-cgroup.c         |   5 +-
+ block/blk-cgroup.c         | 107 ++++++++++++++++++++++++++++++-------
+ block/blk-core.c           |   4 ++
+ block/blk-iolatency.c      |   8 +--
+ block/blk-mq.c             |  13 ++++-
+ block/blk-rq-qos.c         |  18 +++++++
+ block/blk-rq-qos.h         |  23 +++++++-
+ block/blk-settings.c       |   2 +-
+ block/blk-throttle.c       |   6 ++-
+ block/blk-wbt.c            |  12 ++---
+ block/blk-wbt.h            |   4 --
+ include/linux/blk-cgroup.h |   4 +-
+ include/linux/blk_types.h  |   3 ++
+ include/linux/blkdev.h     |  11 ++++
+ 15 files changed, 181 insertions(+), 42 deletions(-)
+
+diff --git a/block/Kconfig b/block/Kconfig
+index aeb279a..d818432 100644
+--- a/block/Kconfig
++++ b/block/Kconfig
+@@ -50,6 +50,9 @@ config LBDAF
+ 
+ 	  If unsure, say Y.
+ 
++config BLK_RQ_ALLOC_TIME
++	bool
++
+ config BLK_SCSI_REQUEST
+ 	bool
+ 
+diff --git a/block/bfq-cgroup.c b/block/bfq-cgroup.c
+index 860ad04..f5fb2e1 100644
+--- a/block/bfq-cgroup.c
++++ b/block/bfq-cgroup.c
+@@ -434,11 +434,12 @@ static void bfq_cpd_free(struct blkcg_policy_data *cpd)
+ 	kfree(cpd_to_bfqgd(cpd));
+ }
+ 
+-static struct blkg_policy_data *bfq_pd_alloc(gfp_t gfp, int node)
++static struct blkg_policy_data *bfq_pd_alloc(gfp_t gfp, struct request_queue *q,
++					     struct blkcg *blkcg)
+ {
+ 	struct bfq_group *bfqg;
+ 
+-	bfqg = kzalloc_node(sizeof(*bfqg), gfp, node);
++	bfqg = kzalloc_node(sizeof(*bfqg), gfp, q->node);
+ 	if (!bfqg)
+ 		return NULL;
+ 
+diff --git a/block/blk-cgroup.c b/block/blk-cgroup.c
+index 09d0e50..4f7d0f5 100644
+--- a/block/blk-cgroup.c
++++ b/block/blk-cgroup.c
+@@ -128,7 +128,7 @@ static struct blkcg_gq *blkg_alloc(struct blkcg *blkcg, struct request_queue *q,
+ 			continue;
+ 
+ 		/* alloc per-policy data and attach it to blkg */
+-		pd = pol->pd_alloc_fn(gfp_mask, q->node);
++		pd = pol->pd_alloc_fn(gfp_mask, q, blkcg);
+ 		if (!pd)
+ 			goto err_free;
+ 
+@@ -799,6 +799,42 @@ static struct blkcg_gq *blkg_lookup_check(struct blkcg *blkcg,
+ 	return __blkg_lookup(blkcg, q, true /* update_hint */);
+ }
+ 
++/**
++ * blkcg_conf_get_disk - parse MAJ:MIN and get the disk
++ * @inputp: input string starting with MAJ:MIN, updated past it on success
++ *
++ * Parse MAJ:MIN at the beginning of @inputp and return the matching
++ * gendisk with reference held, or an ERR_PTR on failure.  Use this
++ * function iff blkg_conf_prep() can't be used for some reason, e.g.
++ * when the config is per-queue rather than per-blkg (blk-iocost).
++ */
++struct gendisk *blkcg_conf_get_disk(char **inputp)
++{
++	char *input = *inputp;
++	unsigned int major, minor;
++	struct gendisk *disk;
++	int key_len, part;
++
++	if (sscanf(input, "%u:%u%n", &major, &minor, &key_len) != 2)
++		return ERR_PTR(-EINVAL);
++
++	input += key_len;
++	if (!isspace(*input))
++		return ERR_PTR(-EINVAL);
++	input = skip_spaces(input);
++
++	disk = get_gendisk(MKDEV(major, minor), &part);
++	if (!disk)
++		return ERR_PTR(-ENODEV);
++	if (part) {
++		put_disk_and_module(disk);
++		return ERR_PTR(-ENODEV);
++	}
++
++	*inputp = input;
++	return disk;
++}
++
+ /**
+  * blkg_conf_prep - parse and prepare for per-blkg config update
+  * @blkcg: target block cgroup
+@@ -1409,7 +1445,7 @@ int blkcg_activate_policy(struct request_queue *q,
+ 			  const struct blkcg_policy *pol)
+ {
+ 	struct blkg_policy_data *pd_prealloc = NULL;
+-	struct blkcg_gq *blkg;
++	struct blkcg_gq *blkg, *pinned_blkg = NULL;
+ 	int ret;
+ 
+ 	if (blkcg_policy_enabled(q, pol))
+@@ -1419,50 +1455,85 @@ int blkcg_activate_policy(struct request_queue *q,
+ 		blk_mq_freeze_queue(q);
+ 	else
+ 		blk_queue_bypass_start(q);
+-pd_prealloc:
+-	if (!pd_prealloc) {
+-		pd_prealloc = pol->pd_alloc_fn(GFP_KERNEL, q->node);
+-		if (!pd_prealloc) {
+-			ret = -ENOMEM;
+-			goto out_bypass_end;
+-		}
+-	}
+ 
++retry:
+ 	spin_lock_irq(q->queue_lock);
+ 
+-	list_for_each_entry(blkg, &q->blkg_list, q_node) {
++	/* blkg_list is pushed at the head, reverse walk to allocate parents first */
++	list_for_each_entry_reverse(blkg, &q->blkg_list, q_node) {
+ 		struct blkg_policy_data *pd;
+ 
+ 		if (blkg->pd[pol->plid])
+ 			continue;
+ 
+-		pd = pol->pd_alloc_fn(GFP_NOWAIT | __GFP_NOWARN, q->node);
+-		if (!pd)
+-			swap(pd, pd_prealloc);
++		/* If prealloc matches, use it; otherwise try GFP_NOWAIT */
++		if (blkg == pinned_blkg) {
++			pd = pd_prealloc;
++			pd_prealloc = NULL;
++		} else {
++			pd = pol->pd_alloc_fn(GFP_NOWAIT | __GFP_NOWARN, q,
++					      blkg->blkcg);
++		}
++
+ 		if (!pd) {
++			/*
++			 * GFP_NOWAIT failed.  Free the existing one and
++			 * prealloc for @blkg w/ GFP_KERNEL.
++			 */
++			if (pinned_blkg)
++				blkg_put(pinned_blkg);
++			blkg_get(blkg);
++			pinned_blkg = blkg;
++
+ 			spin_unlock_irq(q->queue_lock);
+-			goto pd_prealloc;
++
++			if (pd_prealloc)
++				pol->pd_free_fn(pd_prealloc);
++			pd_prealloc = pol->pd_alloc_fn(GFP_KERNEL, q,
++						       blkg->blkcg);
++			if (pd_prealloc)
++				goto retry;
++			else
++				goto enomem;
+ 		}
+ 
+ 		blkg->pd[pol->plid] = pd;
+ 		pd->blkg = blkg;
+ 		pd->plid = pol->plid;
+-		if (pol->pd_init_fn)
+-			pol->pd_init_fn(pd);
+ 	}
+ 
++	/* all allocated, init in the same order */
++	if (pol->pd_init_fn)
++		list_for_each_entry_reverse(blkg, &q->blkg_list, q_node)
++			pol->pd_init_fn(blkg->pd[pol->plid]);
++
+ 	__set_bit(pol->plid, q->blkcg_pols);
+ 	ret = 0;
+ 
+ 	spin_unlock_irq(q->queue_lock);
+-out_bypass_end:
++out:
+ 	if (q->mq_ops)
+ 		blk_mq_unfreeze_queue(q);
+ 	else
+ 		blk_queue_bypass_end(q);
++	if (pinned_blkg)
++		blkg_put(pinned_blkg);
+ 	if (pd_prealloc)
+ 		pol->pd_free_fn(pd_prealloc);
+ 	return ret;
++
++enomem:
++	/* alloc failed, nothing's initialized yet, free everything */
++	spin_lock_irq(q->queue_lock);
++	list_for_each_entry(blkg, &q->blkg_list, q_node) {
++		if (blkg->pd[pol->plid]) {
++			pol->pd_free_fn(blkg->pd[pol->plid]);
++			blkg->pd[pol->plid] = NULL;
++		}
++	}
++	spin_unlock_irq(q->queue_lock);
++	ret = -ENOMEM;
++	goto out;
+ }
+ EXPORT_SYMBOL_GPL(blkcg_activate_policy);
+ 
+diff --git a/block/blk-core.c b/block/blk-core.c
+index 144b40c..e7befe2 100644
+--- a/block/blk-core.c
++++ b/block/blk-core.c
+@@ -1763,6 +1763,7 @@ bool bio_attempt_back_merge(struct request_queue *q, struct request *req,
+ 		return false;
+ 
+ 	trace_block_bio_backmerge(q, req, bio);
++	rq_qos_merge(q, req, bio);
+ 
+ 	if ((req->cmd_flags & REQ_FAILFAST_MASK) != ff)
+ 		blk_rq_set_mixed_merge(req);
+@@ -1785,6 +1786,7 @@ bool bio_attempt_front_merge(struct request_queue *q, struct request *req,
+ 		return false;
+ 
+ 	trace_block_bio_frontmerge(q, req, bio);
++	rq_qos_merge(q, req, bio);
+ 
+ 	if ((req->cmd_flags & REQ_FAILFAST_MASK) != ff)
+ 		blk_rq_set_mixed_merge(req);
+@@ -1811,6 +1813,8 @@ bool bio_attempt_discard_merge(struct request_queue *q, struct request *req,
+ 	    blk_rq_get_max_sectors(req, blk_rq_pos(req)))
+ 		goto no_merge;
+ 
++	rq_qos_merge(q, req, bio);
++
+ 	req->biotail->bi_next = bio;
+ 	req->biotail = bio;
+ 	req->__data_len += bio->bi_iter.bi_size;
+diff --git a/block/blk-iolatency.c b/block/blk-iolatency.c
+index dda2223..a5a1476 100644
+--- a/block/blk-iolatency.c
++++ b/block/blk-iolatency.c
+@@ -735,7 +735,7 @@ int blk_iolatency_init(struct request_queue *q)
+ 		return -ENOMEM;
+ 
+ 	rqos = &blkiolat->rqos;
+-	rqos->id = RQ_QOS_CGROUP;
++	rqos->id = RQ_QOS_LATENCY;
+ 	rqos->ops = &blkcg_iolatency_ops;
+ 	rqos->q = q;
+ 
+@@ -887,11 +887,13 @@ static size_t iolatency_pd_stat(struct blkg_policy_data *pd, char *buf,
+ }
+ 
+ 
+-static struct blkg_policy_data *iolatency_pd_alloc(gfp_t gfp, int node)
++static struct blkg_policy_data *iolatency_pd_alloc(gfp_t gfp,
++						   struct request_queue *q,
++						   struct blkcg *blkcg)
+ {
+ 	struct iolatency_grp *iolat;
+ 
+-	iolat = kzalloc_node(sizeof(*iolat), gfp, node);
++	iolat = kzalloc_node(sizeof(*iolat), gfp, q->node);
+ 	if (!iolat)
+ 		return NULL;
+ 	iolat->stats = __alloc_percpu_gfp(sizeof(struct blk_rq_stat),
+diff --git a/block/blk-mq.c b/block/blk-mq.c
+index 9caca6f..055f738 100644
+--- a/block/blk-mq.c
++++ b/block/blk-mq.c
+@@ -275,7 +275,7 @@ bool blk_mq_can_queue(struct blk_mq_hw_ctx *hctx)
+ EXPORT_SYMBOL(blk_mq_can_queue);
+ 
+ static struct request *blk_mq_rq_ctx_init(struct blk_mq_alloc_data *data,
+-		unsigned int tag, unsigned int op)
++		unsigned int tag, unsigned int op, u64 alloc_time_ns)
+ {
+ 	struct blk_mq_tags *tags = blk_mq_tags_from_data(data);
+ 	struct request *rq = tags->static_rqs[tag];
+@@ -309,6 +309,9 @@ static struct request *blk_mq_rq_ctx_init(struct blk_mq_alloc_data *data,
+ 	RB_CLEAR_NODE(&rq->rb_node);
+ 	rq->rq_disk = NULL;
+ 	rq->part = NULL;
++#ifdef CONFIG_BLK_RQ_ALLOC_TIME
++	rq->alloc_time_ns = alloc_time_ns;
++#endif
+ 	rq->start_time_ns = ktime_get_ns();
+ 	rq->io_start_time_ns = 0;
+ 	rq->nr_phys_segments = 0;
+@@ -344,8 +347,14 @@ static struct request *blk_mq_get_request(struct request_queue *q,
+ 	struct request *rq;
+ 	unsigned int tag;
+ 	bool put_ctx_on_error = false;
++	u64 alloc_time_ns = 0;
+ 
+ 	blk_queue_enter_live(q);
++
++	/* alloc_time includes depth and tag waits */
++	if (blk_queue_rq_alloc_time(q))
++		alloc_time_ns = ktime_get_ns();
++
+ 	data->q = q;
+ 	if (likely(!data->ctx)) {
+ 		data->ctx = blk_mq_get_ctx(q);
+@@ -381,7 +390,7 @@ static struct request *blk_mq_get_request(struct request_queue *q,
+ 		return NULL;
+ 	}
+ 
+-	rq = blk_mq_rq_ctx_init(data, tag, op);
++	rq = blk_mq_rq_ctx_init(data, tag, op, alloc_time_ns);
+ 	if (!op_is_flush(op)) {
+ 		rq->elv.icq = NULL;
+ 		if (e && e->type->ops.mq.prepare_request) {
+diff --git a/block/blk-rq-qos.c b/block/blk-rq-qos.c
+index 43bcd4e..7dfc09e 100644
+--- a/block/blk-rq-qos.c
++++ b/block/blk-rq-qos.c
+@@ -88,6 +88,15 @@ void rq_qos_track(struct request_queue *q, struct request *rq, struct bio *bio)
+ 	}
+ }
+ 
++void __rq_qos_merge(struct rq_qos *rqos, struct request *rq, struct bio *bio)
++{
++	do {
++		if (rqos->ops->merge)
++			rqos->ops->merge(rqos, rq, bio);
++		rqos = rqos->next;
++	} while (rqos);
++}
++
+ void rq_qos_done_bio(struct request_queue *q, struct bio *bio)
+ {
+ 	struct rq_qos *rqos;
+@@ -98,6 +107,15 @@ void rq_qos_done_bio(struct request_queue *q, struct bio *bio)
+ 	}
+ }
+ 
++void __rq_qos_queue_depth_changed(struct rq_qos *rqos)
++{
++	do {
++		if (rqos->ops->queue_depth_changed)
++			rqos->ops->queue_depth_changed(rqos);
++		rqos = rqos->next;
++	} while (rqos);
++}
++
+ /*
+  * Return true, if we can't increase the depth further by scaling
+  */
+diff --git a/block/blk-rq-qos.h b/block/blk-rq-qos.h
+index 98caba3..6d8eaee 100644
+--- a/block/blk-rq-qos.h
++++ b/block/blk-rq-qos.h
+@@ -9,7 +9,8 @@
+ 
+ enum rq_qos_id {
+ 	RQ_QOS_WBT,
+-	RQ_QOS_CGROUP,
++	RQ_QOS_LATENCY,
++	RQ_QOS_COST,
+ };
+ 
+ struct rq_wait {
+@@ -27,11 +28,13 @@ struct rq_qos {
+ struct rq_qos_ops {
+ 	void (*throttle)(struct rq_qos *, struct bio *, spinlock_t *);
+ 	void (*track)(struct rq_qos *, struct request *, struct bio *);
++	void (*merge)(struct rq_qos *, struct request *, struct bio *);
+ 	void (*issue)(struct rq_qos *, struct request *);
+ 	void (*requeue)(struct rq_qos *, struct request *);
+ 	void (*done)(struct rq_qos *, struct request *);
+ 	void (*done_bio)(struct rq_qos *, struct bio *);
+ 	void (*cleanup)(struct rq_qos *, struct bio *);
++	void (*queue_depth_changed)(struct rq_qos *);
+ 	void (*exit)(struct rq_qos *);
+ };
+ 
+@@ -63,7 +66,7 @@ static inline struct rq_qos *wbt_rq_qos(struct request_queue *q)
+ 
+ static inline struct rq_qos *blkcg_rq_qos(struct request_queue *q)
+ {
+-	return rq_qos_id(q, RQ_QOS_CGROUP);
++	return rq_qos_id(q, RQ_QOS_LATENCY);
+ }
+ 
+ static inline void rq_wait_init(struct rq_wait *rq_wait)
+@@ -102,5 +105,21 @@ void rq_qos_requeue(struct request_queue *, struct request *);
+ void rq_qos_done_bio(struct request_queue *q, struct bio *bio);
+ void rq_qos_throttle(struct request_queue *, struct bio *, spinlock_t *);
+ void rq_qos_track(struct request_queue *q, struct request *, struct bio *);
++void __rq_qos_merge(struct rq_qos *rqos, struct request *rq, struct bio *bio);
++void __rq_qos_queue_depth_changed(struct rq_qos *rqos);
+ void rq_qos_exit(struct request_queue *);
++
++static inline void rq_qos_merge(struct request_queue *q, struct request *rq,
++				struct bio *bio)
++{
++	if (q->rq_qos)
++		__rq_qos_merge(q->rq_qos, rq, bio);
++}
++
++static inline void rq_qos_queue_depth_changed(struct request_queue *q)
++{
++	if (q->rq_qos)
++		__rq_qos_queue_depth_changed(q->rq_qos);
++}
++
+ #endif
+diff --git a/block/blk-settings.c b/block/blk-settings.c
+index 7c9fc68..acbf56d 100644
+--- a/block/blk-settings.c
++++ b/block/blk-settings.c
+@@ -891,7 +891,7 @@ EXPORT_SYMBOL_GPL(blk_queue_flush_queueable);
+ void blk_set_queue_depth(struct request_queue *q, unsigned int depth)
+ {
+ 	q->queue_depth = depth;
+-	wbt_set_queue_depth(q, depth);
++	rq_qos_queue_depth_changed(q);
+ }
+ EXPORT_SYMBOL(blk_set_queue_depth);
+ 
+diff --git a/block/blk-throttle.c b/block/blk-throttle.c
+index e58c03c..bbc9737 100644
+--- a/block/blk-throttle.c
++++ b/block/blk-throttle.c
+@@ -479,12 +479,14 @@ static void throtl_service_queue_init(struct throtl_service_queue *sq)
+ 	timer_setup(&sq->pending_timer, throtl_pending_timer_fn, 0);
+ }
+ 
+-static struct blkg_policy_data *throtl_pd_alloc(gfp_t gfp, int node)
++static struct blkg_policy_data *throtl_pd_alloc(gfp_t gfp,
++						struct request_queue *q,
++						struct blkcg *blkcg)
+ {
+ 	struct throtl_grp *tg;
+ 	int rw;
+ 
+-	tg = kzalloc_node(sizeof(*tg), gfp, node);
++	tg = kzalloc_node(sizeof(*tg), gfp, q->node);
+ 	if (!tg)
+ 		return NULL;
+ 
+diff --git a/block/blk-wbt.c b/block/blk-wbt.c
+index 880a41a..916c802 100644
+--- a/block/blk-wbt.c
++++ b/block/blk-wbt.c
+@@ -682,13 +682,10 @@ void wbt_requeue(struct rq_qos *rqos, struct request *rq)
+ 	}
+ }
+ 
+-void wbt_set_queue_depth(struct request_queue *q, unsigned int depth)
++static void wbt_queue_depth_changed(struct rq_qos *rqos)
+ {
+-	struct rq_qos *rqos = wbt_rq_qos(q);
+-	if (rqos) {
+-		RQWB(rqos)->rq_depth.queue_depth = depth;
+-		__wbt_update_limits(RQWB(rqos));
+-	}
++	RQWB(rqos)->rq_depth.queue_depth = blk_queue_depth(rqos->q);
++	__wbt_update_limits(RQWB(rqos));
+ }
+ 
+ void wbt_set_write_cache(struct request_queue *q, bool write_cache_on)
+@@ -782,6 +779,7 @@ static struct rq_qos_ops wbt_rqos_ops = {
+ 	.requeue = wbt_requeue,
+ 	.done = wbt_done,
+ 	.cleanup = wbt_cleanup,
++	.queue_depth_changed = wbt_queue_depth_changed,
+ 	.exit = wbt_exit,
+ };
+ 
+@@ -821,7 +819,7 @@ int wbt_init(struct request_queue *q)
+ 
+ 	rwb->min_lat_nsec = wbt_default_latency_nsec(q);
+ 
+-	wbt_set_queue_depth(q, blk_queue_depth(q));
++	wbt_queue_depth_changed(&rwb->rqos);
+ 	wbt_set_write_cache(q, test_bit(QUEUE_FLAG_WC, &q->queue_flags));
+ 
+ 	return 0;
+diff --git a/block/blk-wbt.h b/block/blk-wbt.h
+index dd0d0f2..d8d9f41 100644
+--- a/block/blk-wbt.h
++++ b/block/blk-wbt.h
+@@ -96,7 +96,6 @@ void wbt_enable_default(struct request_queue *);
+ u64 wbt_get_min_lat(struct request_queue *q);
+ void wbt_set_min_lat(struct request_queue *q, u64 val);
+ 
+-void wbt_set_queue_depth(struct request_queue *, unsigned int);
+ void wbt_set_write_cache(struct request_queue *, bool);
+ 
+ u64 wbt_default_latency_nsec(struct request_queue *);
+@@ -119,9 +118,6 @@ static inline void wbt_disable_default(struct request_queue *q)
+ static inline void wbt_enable_default(struct request_queue *q)
+ {
+ }
+-static inline void wbt_set_queue_depth(struct request_queue *q, unsigned int depth)
+-{
+-}
+ static inline void wbt_set_write_cache(struct request_queue *q, bool wc)
+ {
+ }
+diff --git a/include/linux/blk-cgroup.h b/include/linux/blk-cgroup.h
+index 04804cf..53237b4 100644
+--- a/include/linux/blk-cgroup.h
++++ b/include/linux/blk-cgroup.h
+@@ -152,7 +152,8 @@ typedef struct blkcg_policy_data *(blkcg_pol_alloc_cpd_fn)(gfp_t gfp);
+ typedef void (blkcg_pol_init_cpd_fn)(struct blkcg_policy_data *cpd);
+ typedef void (blkcg_pol_free_cpd_fn)(struct blkcg_policy_data *cpd);
+ typedef void (blkcg_pol_bind_cpd_fn)(struct blkcg_policy_data *cpd);
+-typedef struct blkg_policy_data *(blkcg_pol_alloc_pd_fn)(gfp_t gfp, int node);
++typedef struct blkg_policy_data *(blkcg_pol_alloc_pd_fn)(gfp_t gfp,
++				struct request_queue *q, struct blkcg *blkcg);
+ typedef void (blkcg_pol_init_pd_fn)(struct blkg_policy_data *pd);
+ typedef void (blkcg_pol_online_pd_fn)(struct blkg_policy_data *pd);
+ typedef void (blkcg_pol_offline_pd_fn)(struct blkg_policy_data *pd);
+@@ -229,6 +230,7 @@ struct blkg_conf_ctx {
+ 	char				*body;
+ };
+ 
++struct gendisk *blkcg_conf_get_disk(char **inputp);
+ int blkg_conf_prep(struct blkcg *blkcg, const struct blkcg_policy *pol,
+ 		   char *input, struct blkg_conf_ctx *ctx);
+ void blkg_conf_finish(struct blkg_conf_ctx *ctx);
+diff --git a/include/linux/blk_types.h b/include/linux/blk_types.h
+index fd69cfd..2ed76bf 100644
+--- a/include/linux/blk_types.h
++++ b/include/linux/blk_types.h
+@@ -183,6 +183,9 @@ struct bio {
+ 	struct cgroup_subsys_state *bi_css;
+ 	struct blkcg_gq		*bi_blkg;
+ 	struct bio_issue	bi_issue;
++#ifdef CONFIG_BLK_CGROUP_IOCOST
++	u64			bi_iocost_cost;
++#endif
+ #endif
+ 
+ #ifdef CONFIG_BLK_INLINE_ENCRYPTION
+diff --git a/include/linux/blkdev.h b/include/linux/blkdev.h
+index f6af26a..4c7f4a5 100644
+--- a/include/linux/blkdev.h
++++ b/include/linux/blkdev.h
+@@ -223,6 +223,10 @@ struct request {
+ 
+ 	struct gendisk *rq_disk;
+ 	struct hd_struct *part;
++#ifdef CONFIG_BLK_RQ_ALLOC_TIME
++	/* Time that the first bio started allocating this request. */
++	u64 alloc_time_ns;
++#endif
+ 	/* Time that I/O was submitted to the kernel. */
+ 	u64 start_time_ns;
+ 	/* Time that I/O was submitted to the device. */
+@@ -717,6 +721,7 @@ struct request_queue {
+ #define QUEUE_FLAG_REGISTERED  26	/* queue has been registered to a disk */
+ #define QUEUE_FLAG_SCSI_PASSTHROUGH 27	/* queue supports SCSI commands */
+ #define QUEUE_FLAG_QUIESCED    28	/* queue has been quiesced */
++#define QUEUE_FLAG_RQ_ALLOC_TIME 29	/* record rq->alloc_time_ns */
+ 
+ #define QUEUE_FLAG_DEFAULT	((1 << QUEUE_FLAG_SAME_COMP)	|	\
+ 				 (1 << QUEUE_FLAG_SAME_FORCE)	|	\
+@@ -755,6 +760,12 @@ bool blk_queue_flag_test_and_clear(unsigned int flag, struct request_queue *q);
+ 	((rq)->cmd_flags & (REQ_FAILFAST_DEV|REQ_FAILFAST_TRANSPORT| \
+ 			     REQ_FAILFAST_DRIVER))
+ #define blk_queue_quiesced(q)	test_bit(QUEUE_FLAG_QUIESCED, &(q)->queue_flags)
++#ifdef CONFIG_BLK_RQ_ALLOC_TIME
++#define blk_queue_rq_alloc_time(q) \
++	test_bit(QUEUE_FLAG_RQ_ALLOC_TIME, &(q)->queue_flags)
++#else
++#define blk_queue_rq_alloc_time(q)	false
++#endif
+ #define blk_queue_pm_only(q)	atomic_read(&(q)->pm_only)
+ #define blk_queue_fua(q)	test_bit(QUEUE_FLAG_FUA, &(q)->queue_flags)
+ #define blk_queue_registered(q)	test_bit(QUEUE_FLAG_REGISTERED, &(q)->queue_flags)
+-- 
+2.43.0
+
