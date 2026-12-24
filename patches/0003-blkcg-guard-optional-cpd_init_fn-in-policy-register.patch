@@ -1,0 +1,30 @@
+From: Archangel <archangel@lavender.local>
+Subject: [PATCH 3/3] blkcg: guard optional cpd_init_fn in blkcg_policy_register()
+
+SouthWest-NG 4.19 blkcg_policy_register() calls pol->cpd_init_fn(cpd)
+unconditionally, unlike blkcg_css_alloc() in the same file and unlike
+the Alibaba ck-4.19.91 donor, which both guard it.  The only policy
+with cpd_alloc_fn before blk-iocost was BFQ, which provides
+cpd_init_fn, so the missing guard was latent.  blk-iocost provides
+cpd_alloc_fn/cpd_free_fn but no cpd_init_fn (its cpd is fully
+initialised in ioc_cpd_alloc()), so registering it from the built-in
+ioc_init() initcall dereferences a NULL function pointer for the root
+blkcg and panics very early in boot, before userspace/bootanimation,
+even though iocost was never enabled on any queue.
+
+Guard the call exactly like the donor and blkcg_css_alloc() do.
+
+diff --git a/block/blk-cgroup.c b/block/blk-cgroup.c
+index 4f7d0f5..baaa25b 100644
+--- a/block/blk-cgroup.c
++++ b/block/blk-cgroup.c
+@@ -1626,7 +1626,8 @@ int blkcg_policy_register(struct blkcg_policy *pol)
+ 			blkcg->cpd[pol->plid] = cpd;
+ 			cpd->blkcg = blkcg;
+ 			cpd->plid = pol->plid;
+-			pol->cpd_init_fn(cpd);
++			if (pol->cpd_init_fn)
++				pol->cpd_init_fn(cpd);
+ 		}
+ 	}
+ 
