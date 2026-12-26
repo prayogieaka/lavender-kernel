@@ -5,7 +5,7 @@ until [ "$(getprop sys.boot_completed)" = "1" ]; do sleep 2; done
 echo "=== $(date '+%Y-%m-%d %H:%M:%S') rambrain fase0 mulai ===" >> $LOG
 LAST=""
 while true; do
-  APP=$(dumpsys window windows 2>/dev/null | grep -m1 mCurrentFocus | sed 's/.*u0 //;s#/.*##;s/}.*//')
+  APP=$(dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity | sed 's/.*u0 //;s#/.*##')
   if [ -n "$APP" ] && [ "$APP" != "$LAST" ]; then
     MA=$(grep MemAvailable /proc/meminfo | awk '{print $2}')
     SF=$(grep SwapFree /proc/meminfo | awk '{print $2}')
