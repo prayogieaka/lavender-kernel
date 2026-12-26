@@ -34,7 +34,7 @@ while true; do
   for pkg in $FAV; do
     for pid in $(pidof $pkg 2>/dev/null); do
       CUR=$(cat /proc/$pid/oom_score_adj 2>/dev/null)
-      if [ -n "$CUR" ] && [ "$CUR" -gt -100 ] && [ "$CUR" -le 900 ]; then
+      if [ -n "$CUR" ] && [ "$CUR" -gt -100 ] && [ "$CUR" -le 1000 ]; then
         echo -100 > /proc/$pid/oom_score_adj 2>/dev/null
       fi
     done
