@@ -93,7 +93,7 @@ jobs:
           grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr"' out/.config
           grep -q "^CONFIG_NET_SCH_FQ=y" out/.config
           grep -q '^CONFIG_DEFAULT_NET_SCH="fq"' out/.config
-          grep -q "^CONFIG_HZ=100" out/.config
+          grep -q "^CONFIG_HZ=250" out/.config
           grep -q "^CONFIG_BLK_CGROUP_IOCOST=y" out/.config
           grep -q "^CONFIG_BLK_RQ_ALLOC_TIME=y" out/.config
           grep -q "^CONFIG_BLK_CGROUP=y" out/.config
