@@ -643,10 +643,10 @@ index 0000000..3af1ee5
 +obj-$(CONFIG_DAMON_RECLAIM)	+= reclaim.o
 diff --git a/mm/damon/core.c b/mm/damon/core.c
 new file mode 100644
-index 0000000..1dd153c
+index 0000000..3922fb5
 --- /dev/null
 +++ b/mm/damon/core.c
-@@ -0,0 +1,1075 @@
+@@ -0,0 +1,1077 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Data Access Monitor
@@ -1619,7 +1619,7 @@ index 0000000..1dd153c
 +	if (usecs > 20 * USEC_PER_MSEC)
 +		schedule_timeout_idle(usecs_to_jiffies(usecs));
 +	else
-+		usleep_idle_range(usecs, usecs + 1);
++		usleep_range(usecs, usecs + 1);
 +}
 +
 +/* Returns negative error code if it's not activated but should return */
@@ -1721,7 +1721,9 @@ index 0000000..1dd153c
 +	return 0;
 +}
 +
++#ifdef CONFIG_DAMON_KUNIT_TEST
 +#include "core-test.h"
++#endif
 diff --git a/mm/damon/paddr.c b/mm/damon/paddr.c
 new file mode 100644
 index 0000000..b8b7106
