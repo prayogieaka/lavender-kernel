@@ -1,6 +1,6 @@
 id=archangel_rambrain
 name=Archangel RAM Brain Fase 1
-version=v1.0-fase1
-versionCode=10
+version=v1.1-fase1
+versionCode=11
 author=Prayogi - Archangel Project
 description=Kernel AI Fase 1: catat pola, lindungi aplikasi favorit dari kill LMKD, atur agresivitas DAMON mengikuti tekanan RAM.
