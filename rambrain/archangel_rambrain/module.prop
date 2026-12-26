@@ -1,6 +1,6 @@
 id=archangel_rambrain
-name=Archangel RAM Brain Fase 0
-version=v0.2-fase0
-versionCode=2
+name=Archangel RAM Brain Fase 1
+version=v1.0-fase1
+versionCode=10
 author=Prayogi - Archangel Project
-description=Fase 0 kernel AI: hanya mencatat pola aplikasi dan angka RAM, tidak mengubah parameter apa pun.
+description=Kernel AI Fase 1: catat pola, lindungi aplikasi favorit dari kill LMKD, atur agresivitas DAMON mengikuti tekanan RAM.
