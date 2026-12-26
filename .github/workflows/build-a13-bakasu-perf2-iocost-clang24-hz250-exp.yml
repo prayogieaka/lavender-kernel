@@ -1,4 +1,4 @@
-name: Build kernel lavender a13 bakasu perf2 iocost clang24 damon EXPERIMENT
+name: Build kernel lavender a13 bakasu perf2 iocost clang24 hz250 EXPERIMENT
 on: workflow_dispatch
 
 # EXPERIMENTAL, separate from the daily Archangel Perf2-iocost build.
